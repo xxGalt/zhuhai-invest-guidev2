@@ -1,0 +1,77 @@
+name: Publish uploaded HTML
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '珠海高新区招商指南.html'
+      - '.github/workflows/original-html.yml'
+
+permissions:
+  contents: write
+  pages: write
+concurrency:
+  group: uploaded-guide
+  cancel-in-progress: true
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env:
+      SOURCE: 珠海高新区招商指南.html
+      SITE: https://xxgalt.github.io/zhuhai-invest-guidev2/
+    steps:
+      - uses: actions/checkout@v5
+      - name: Locate the original file
+        id: source
+        run: |
+          if [[ ! -f "$SOURCE" ]]; then
+            echo "::notice::Awaiting the original HTML in the repository root. No pages replaced."
+            echo "Waiting for $SOURCE. No publication." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          test -s "$SOURCE" && test ! -L "$SOURCE"
+          echo "ready=yes" >> "$GITHUB_OUTPUT"
+      - name: Publish the original bytes at both entry points
+        if: steps.source.outputs.ready == 'yes'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for dest in index.html guide.html; do
+            test ! -L "$dest"
+            cp -- "$SOURCE" "$dest"
+            cmp -- "$SOURCE" "$dest"
+          done
+          git add -- index.html guide.html
+          for f in index.html guide.html; do
+            test "$(git rev-parse ":$f")" = "$(git rev-parse ":$SOURCE")"
+          done
+          if ! git diff --cached --quiet; then
+            git config user.name 'github-actions[bot]'
+            git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+            git commit -m "Serve the uploaded guide unchanged on both public URLs"
+            git push origin HEAD:main
+          fi
+          gh api -X POST "repos/$GITHUB_REPOSITORY/pages/builds"
+      - name: Verify the live HTML
+        if: steps.source.outputs.ready == 'yes'
+        run: |
+          sha256sum "$SOURCE" index.html guide.html
+          for attempt in {1..40}; do
+            ok=yes
+            for path in '' 'guide.html'; do
+              url="$SITE$path?build=$GITHUB_SHA-$attempt"
+              if ! curl -fsSL --max-time 25 "$url" -o /tmp/live.html || ! cmp -s "$SOURCE" /tmp/live.html; then
+                ok=no
+                break
+              fi
+            done
+            if [[ "$ok" == yes ]]; then
+              echo "Verified both URLs against the uploaded file." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            sleep 8
+          done
+          echo "::error::Published HTML does not match source"
+          exit 1
