@@ -1,0 +1,78 @@
+name: Verify live guide
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/live-guide.yml']
+permissions:
+  contents: read
+jobs:
+  live:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Compare published pages, QR, offline guide and publications with this revision
+        run: |
+          site="https://xxgalt.github.io/zhuhai-invest-guidev2"
+          for attempt in {1..25}; do
+            if curl -fsSL --max-time 12 "$site/publications/index.json?v=$GITHUB_SHA-$attempt" -o /tmp/catalog && cmp -s publications/index.json /tmp/catalog; then break; fi
+            sleep 6
+          done
+          cmp publications/index.json /tmp/catalog
+          for path in index.html guide.html mobile.css portal.js assets/guide-qr.svg assets/share.jpg publications/zhuhai-invest-offline.html publications/full-zh-wide.pdf publications/ic-en-a4.pdf; do
+            curl -fsSL --retry 3 --max-time 60 "$site/$path?v=$GITHUB_SHA" -o /tmp/live
+            cmp "$path" /tmp/live
+            echo "$path OK"
+          done
+      - name: Test the live mobile site
+        run: |
+          sudo apt-get update -qq >/dev/null
+          sudo apt-get install -y fonts-noto-cjk
+          npm install --no-save playwright@1.56.1
+          npx playwright install chromium
+          node --input-type=module <<'JS'
+          import {chromium} from 'playwright'
+          import assert from 'node:assert/strict'
+          const browser=await chromium.launch()
+          try {
+            for(const width of [360,390,430]){
+              const page=await browser.newPage({viewport:{width,height:width===360?680:844},isMobile:true,hasTouch:true,userAgent:'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Mobile MicroMessenger/8.0'})
+              const errors=[]
+              page.on('pageerror',e=>errors.push(e.message))
+              await page.goto('https://xxgalt.github.io/zhuhai-invest-guidev2/?sector=ic&from=singlemessage#home')
+              await page.waitForSelector('.mobilebar.glass-group')
+              await page.locator('.panorama img').evaluate(img=>img.decode())
+              await page.waitForTimeout(750)
+              const geometry=await page.evaluate(()=>[innerWidth,document.documentElement.scrollWidth,document.querySelector('#home .ctas').getBoundingClientRect().bottom,document.querySelector('.mobilebar').getBoundingClientRect().top])
+              console.log('Viewport, document width, action bottom, dock top',geometry)
+              await page.screenshot({path:'home-'+width+'.jpg',quality:85})
+              if(width===390){
+                const jpg=await page.screenshot({type:'jpeg',quality:65})
+                const data=jpg.toString('base64')
+                for(let i=0;i<data.length;i+=6000)console.log('HOME_IMG '+data.slice(i,i+6000))
+              }
+              assert(geometry[1]<=geometry[0]+1)
+              assert(geometry[2]<geometry[3])
+              await page.locator('.quick-paths [href="#space"]').tap()
+              await page.waitForSelector('#space.active')
+              assert.equal(await page.locator('.park').count(),11)
+              await page.locator('.mobilebar [data-contact]').tap()
+              await page.waitForSelector('#sheet .contact-qr img')
+              await page.locator('#sheet .contact-qr img').evaluate(img=>img.decode())
+              await page.locator('#sheet [data-copy-chapter]').tap()
+              await page.waitForSelector('#sheet .copy-status, #sheet .manual-copy')
+              assert(await page.evaluate(()=>shareBase().includes('/zhuhai-invest-guidev2/guide.html?')&&!shareBase().includes('from=')))
+              assert.deepEqual(errors,[])
+              await page.close()
+            }
+          }finally{await browser.close()}
+          JS
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mobile-preview
+          path: home-*.jpg
+          retention-days: 7
