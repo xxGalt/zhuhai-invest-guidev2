@@ -1,0 +1,41 @@
+name: One-time contact export refresh
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/contact-refresh-20261225.yml']
+permissions:
+  contents: write
+  pages: write
+concurrency:
+  group: contact-refresh-20261225
+  cancel-in-progress: true
+jobs:
+  refresh:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install existing publication dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y fonts-noto-cjk poppler-utils webp imagemagick
+          npm install --no-save playwright@1.56.1 qrcode-generator@1.4.4
+          npx playwright install chromium
+      - name: Rebuild and validate existing downloadable editions
+        env:
+          PAGES_TOKEN: ${{ github.token }}
+        run: |
+          export INPUT_DIGEST=$(git ls-files -s -- ':(exclude)assets/guide-qr.svg' '*.html' '*.css' '*.js' '*.mjs' '*.svg' 'assets/**' ':(exclude)publications/**' 'data/**' | sha256sum | cut -d' ' -f1)
+          python3 -m http.server 8099 --bind 127.0.0.1 >/tmp/http.log 2>&1 &
+          node scripts/publish.mjs
+          node scripts/visual.mjs
+          node scripts/offline.mjs
+          git diff --exit-code -- . ':(exclude)publications/**'
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -- publications
+          if ! git diff --cached --quiet; then
+            git commit -m "Refresh existing exports with Outlook contact"
+            git push
+            GH_TOKEN="$PAGES_TOKEN" gh api -X POST "repos/$GITHUB_REPOSITORY/pages/builds"
+          fi
