@@ -43,7 +43,7 @@ try{
    console.log('pages',pages,'bytes',size)
    assert.equal(pages,check.count)
    const content=run('pdftotext',[file,'-']).toString().replace(/\s/g,'')
-   assert(content.includes('xiangexie@88.com')&&!content.includes('null'))
+   assert(content.includes('xiangexie@outlook.com')&&!content.includes('xiangexie@88.com')&&!content.includes('null'))
    assert(!/珠高科〔2025〕368号|规上企业营收增长|招商总监|InvestmentDirector/.test(content))
    if(id==='full')assert(content.includes(lang==='en'?'Aero-Chips':'航宇微'))
    index.files[name]={pages,size}
